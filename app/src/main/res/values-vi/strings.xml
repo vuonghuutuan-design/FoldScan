@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FoldScan</string>
+    <string name="tagline">Quét tài liệu siêu nhanh tối ưu cho Galaxy Z Fold 7</string>
+
+    <!-- Fold Postures -->
+    <string name="posture_cover">Màn hình phụ 21:9 • Quét nhanh</string>
+    <string name="posture_flat">Màn hình 8.0\" • Studio 2 cột</string>
+    <string name="posture_flex">Chế độ Flex • Đặt bàn rảnh tay</string>
+    <string name="posture_book">Tư thế sách • Chia đôi</string>
+
+    <!-- Navigation & Actions -->
+    <string name="action_new_scan">Quét nhanh</string>
+    <string name="action_book_scan">Quét sách 2 trang</string>
+    <string name="action_mlkit_scan">ML Kit AI Scan</string>
+    <string name="action_import_gallery">Chọn từ ảnh</string>
+    <string name="action_library">Thư viện</string>
+    <string name="action_back">Quay lại</string>
+    <string name="action_done">Xong</string>
+    <string name="action_save">Lưu</string>
+    <string name="action_share">Chia sẻ</string>
+    <string name="action_export_pdf">Xuất PDF</string>
+    <string name="action_export_jpeg">Lưu JPEG</string>
+    <string name="action_copy_ocr">Chép văn bản</string>
+    <string name="action_run_ocr">Nhận diện chữ</string>
+    <string name="action_edit_corners">Chỉnh góc</string>
+    <string name="action_rotate">Xoay 90°</string>
+    <string name="action_split_book">Tách 2 trang</string>
+    <string name="action_delete">Xóa</string>
+    <string name="action_rename">Đổi tên</string>
+    <string name="action_compare">So sánh</string>
+    <string name="action_apply_all">Áp dụng tất cả</string>
+    <string name="action_review_batch">Xem lại (%1$d)</string>
+    <string name="action_retake">Chụp lại</string>
+    <string name="action_cancel">Hủy</string>
+
+    <!-- Camera & Scan Modes -->
+    <string name="mode_document">Tài liệu</string>
+    <string name="mode_book_split">Sách 2 trang</string>
+    <string name="mode_id_card">CCCD / Thẻ</string>
+    <string name="mode_receipt">Hóa đơn</string>
+
+    <string name="auto_capture_on">Tự chụp BẬT</string>
+    <string name="auto_capture_off">Thủ công</string>
+    <string name="torch_on">Đèn BẬT</string>
+    <string name="torch_off">Đèn TẮT</string>
+    <string name="steady_hold">Giữ yên… đang chụp</string>
+    <string name="align_document">Hướng camera vào tài liệu</string>
+    <string name="document_locked">Đã khóa góc tài liệu</string>
+    <string name="processing_page">Đang xử lý làm nét…</string>
+    <string name="camera_permission_title">Cần quyền Camera</string>
+    <string name="camera_permission_desc">Cấp quyền camera để quét tài liệu tức thì trên Galaxy Z Fold 7.</string>
+    <string name="camera_permission_grant">Cấp quyền Camera</string>
+
+    <!-- Filters -->
+    <string name="filter_original">Ảnh gốc</string>
+    <string name="filter_magic_color">Tăng nét màu</string>
+    <string name="filter_bw">Đen trắng nét</string>
+    <string name="filter_grayscale">Thang xám</string>
+    <string name="filter_whiteboard">Bảng trắng</string>
+
+    <!-- Dual Pane / Review / Library -->
+    <string name="live_preview_empty_title">Sẵn sàng quét 2 cột</string>
+    <string name="live_preview_empty_desc">Chụp tài liệu bên trái để xem ngay bản đã cắt phẳng, làm nét &amp; OCR ở bên phải.</string>
+    <string name="library_title">Tài liệu đã quét</string>
+    <string name="library_search_hint">Tìm tên file hoặc chữ OCR…</string>
+    <string name="library_empty_title">Chưa có tài liệu nào</string>
+    <string name="library_empty_desc">Nhấn Quét nhanh trên màn hình phụ hoặc mở máy 8.0\" để dùng Studio 2 cột &amp; Flex Mode.</string>
+    <string name="pages_count">%1$d trang</string>
+    <string name="page_label">Trang %1$d / %2$d</string>
+    <string name="ocr_title">Văn bản nhận diện (Offline)</string>
+    <string name="ocr_running">Đang trích xuất chữ trên máy…</string>
+    <string name="ocr_empty">Chưa nhận diện chữ. Nhấn Nhận diện chữ.</string>
+    <string name="ocr_copied">Đã chép văn bản OCR vào bộ nhớ tạm</string>
+    <string name="export_pdf_title">Xuất &amp; Chia sẻ</string>
+    <string name="pdf_quality_high">Chất lượng cao (In ấn)</string>
+    <string name="pdf_quality_balanced">Cân bằng (Gửi nhanh)</string>
+    <string name="pdf_quality_compact">Nhẹ (Email / Chat)</string>
+    <string name="pdf_saved_toast">Đã lưu PDF: %1$s</string>
+    <string name="jpeg_saved_toast">Đã lưu %1$d ảnh JPEG vào Pictures/FoldScan</string>
+    <string name="rename_dialog_title">Đổi tên tài liệu</string>
+    <string name="rename_hint">Tên tài liệu</string>
+    <string name="delete_confirm_title">Xóa tài liệu?</string>
+    <string name="delete_confirm_desc">Hành động này sẽ xóa vĩnh viễn \"%1$s\" và các trang đã quét.</string>
+    <string name="mlkit_unavailable">Google Play Services ML Kit chưa sẵn sàng trên thiết bị. Hãy dùng camera FoldScan.</string>
+    <string name="before_label">Ảnh gốc</string>
+    <string name="after_label">Sau lọc</string>
+    <string name="book_split_success">Đã tách đôi thành 2 trang sách</string>
+    <string name="corner_editor_hint">Kéo 4 điểm góc. Kính lúp giúp căn chính xác từng mép giấy.</string>
+</resources>
