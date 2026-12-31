@@ -148,6 +148,13 @@ private fun FoldScanAppRoot(viewModel: FoldScanViewModel) {
     val torchEnabled by cameraController.torchEnabled.collectAsStateWithLifecycle()
     val zoomRatio by cameraController.zoomRatio.collectAsStateWithLifecycle()
     val maxZoom by cameraController.maxZoom.collectAsStateWithLifecycle()
+    val focusLockState by cameraController.focusLockState.collectAsStateWithLifecycle()
+
+    var previousCaptureMode by remember { mutableStateOf<com.foldscan.app.core.model.ScanCaptureMode?>(null) }
+    LaunchedEffect(captureMode) {
+        cameraController.setCaptureMode(captureMode, previousCaptureMode)
+        previousCaptureMode = captureMode
+    }
 
     // Bind / re-update CameraX gracefully when Camera screen is active & permission granted
     LaunchedEffect(hasCameraPermission, currentScreen) {
@@ -297,6 +304,7 @@ private fun FoldScanAppRoot(viewModel: FoldScanViewModel) {
                             torchEnabled = torchEnabled,
                             zoomRatio = zoomRatio,
                             maxZoom = maxZoom,
+                            focusLockState = focusLockState,
                             detectedQuad = detectedQuad,
                             captureMode = captureMode,
                             selectedFilter = selectedFilter,
@@ -316,14 +324,20 @@ private fun FoldScanAppRoot(viewModel: FoldScanViewModel) {
                             onToggleTorch = { cameraController.toggleTorch() },
                             onCycleZoom = {
                                 val next = when {
-                                    zoomRatio < 1.5f -> 2f
+                                    zoomRatio < 1.5f -> 1.8f
                                     zoomRatio < 2.5f && maxZoom >= 3f -> 3f
                                     else -> 1f
                                 }
                                 cameraController.setZoomRatio(next)
                             },
-                            onTapToFocus = { nx, ny ->
-                                cameraController.focusAtNormalizedPoint(nx, ny)
+                            onPinchZoom = { zoomDelta ->
+                                cameraController.setZoomRatio(zoomRatio * zoomDelta)
+                            },
+                            onTapToFocus = { surfaceOffset, resolution ->
+                                cameraController.focusAtSurfacePoint(surfaceOffset, resolution)
+                            },
+                            onRefocusCenter = {
+                                cameraController.focusAtCenter()
                             },
                             onSelectCaptureMode = viewModel::setCaptureMode,
                             onSelectFilter = viewModel::setDefaultFilter,

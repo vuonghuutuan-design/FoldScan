@@ -36,6 +36,13 @@ data class NormalizedPoint(
     val y: Float
 )
 
+enum class FocusLockState {
+    IDLE,
+    FOCUSING,
+    FOCUSED,
+    FAILED
+}
+
 /**
  * Normalized 4-corner quadrilateral (0f..1f in image coordinates) ordered clockwise:
  * topLeft, topRight, bottomRight, bottomLeft.
@@ -47,6 +54,11 @@ data class QuadPoints(
     val bottomLeft: NormalizedPoint
 ) {
     fun asList(): List<NormalizedPoint> = listOf(topLeft, topRight, bottomRight, bottomLeft)
+
+    fun center(): NormalizedPoint = NormalizedPoint(
+        x = (topLeft.x + topRight.x + bottomRight.x + bottomLeft.x) * 0.25f,
+        y = (topLeft.y + topRight.y + bottomRight.y + bottomLeft.y) * 0.25f
+    )
 
     fun isValid(): Boolean {
         val pts = asList()
@@ -73,6 +85,26 @@ data class QuadPoints(
             bottomRight = NormalizedPoint(0.94f, 0.92f),
             bottomLeft = NormalizedPoint(0.06f, 0.92f)
         )
+
+        /**
+         * Returns a centered ISO/ID-1 (1.586:1) normalized guide box inside an image of [imageAspect] (w/h).
+         */
+        fun idCardGuide(imageAspect: Float): QuadPoints {
+            val safeAspect = imageAspect.coerceIn(0.45f, 2.2f)
+            val cardAspect = 1.586f
+            val boxW = if (safeAspect < 1f) 0.84f else 0.72f
+            val boxH = ((boxW * safeAspect) / cardAspect).coerceIn(0.24f, 0.72f)
+            val left = (1f - boxW) * 0.5f
+            val right = 1f - left
+            val top = (1f - boxH) * 0.5f
+            val bottom = 1f - top
+            return QuadPoints(
+                topLeft = NormalizedPoint(left, top),
+                topRight = NormalizedPoint(right, top),
+                bottomRight = NormalizedPoint(right, bottom),
+                bottomLeft = NormalizedPoint(left, bottom)
+            )
+        }
     }
 }
 

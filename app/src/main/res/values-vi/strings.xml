@@ -46,7 +46,13 @@
     <string name="torch_off">Đèn TẮT</string>
     <string name="steady_hold">Giữ yên… đang chụp</string>
     <string name="align_document">Hướng camera vào tài liệu</string>
+    <string name="align_id_card">Đặt thẻ CCCD vào khung (cách ~20cm)</string>
     <string name="document_locked">Đã khóa góc tài liệu</string>
+    <string name="id_locked">Đã khóa góc thẻ ID</string>
+    <string name="focusing_label">Đang lấy nét…</string>
+    <string name="focus_locked_label">Đã nét</string>
+    <string name="focus_failed_label">Chạm vào thẻ để lấy nét lại</string>
+    <string name="action_refocus">Lấy nét</string>
     <string name="processing_page">Đang xử lý làm nét…</string>
     <string name="camera_permission_title">Cần quyền Camera</string>
     <string name="camera_permission_desc">Cấp quyền camera để quét tài liệu tức thì trên Galaxy Z Fold 7.</string>

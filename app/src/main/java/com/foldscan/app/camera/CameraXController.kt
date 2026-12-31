@@ -3,7 +3,14 @@ package com.foldscan.app.camera
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.hardware.camera2.CaptureRequest
+import android.os.Handler
+import android.os.Looper
+import android.util.Size
 import android.view.Surface
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -23,19 +30,23 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.foldscan.app.core.imaging.BitmapUtils
 import com.foldscan.app.core.model.DetectedQuadResult
+import com.foldscan.app.core.model.FocusLockState
+import com.foldscan.app.core.model.ScanCaptureMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * Lifecycle-aware CameraX controller feeding Compose-native [CameraXViewfinder] via [SurfaceRequest]
- * while preserving the camera stream smoothly across Galaxy Z Fold 7 fold/unfold transitions.
+ * while preserving the camera stream, AF/AE lock state, and zoom smoothly across Galaxy Z Fold 7
+ * fold/unfold transitions.
  */
 @Stable
 class CameraXController(
@@ -54,8 +65,13 @@ class CameraXController(
     private val _maxZoom = MutableStateFlow(4f)
     val maxZoom: StateFlow<Float> = _maxZoom.asStateFlow()
 
+    private val _focusLockState = MutableStateFlow(FocusLockState.IDLE)
+    val focusLockState: StateFlow<FocusLockState> = _focusLockState.asStateFlow()
+
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val captureExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val focusSequence = AtomicLong(0L)
 
     val analyzer = DocumentAnalyzer(onQuadDetected)
 
@@ -65,6 +81,7 @@ class CameraXController(
     private var imageCaptureUseCase: ImageCapture? = null
     private var imageAnalysisUseCase: ImageAnalysis? = null
 
+    @OptIn(ExperimentalCamera2Interop::class)
     suspend fun bindToLifecycle(
         lifecycleOwner: LifecycleOwner,
         targetRotation: Int = Surface.ROTATION_0
@@ -76,9 +93,21 @@ class CameraXController(
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
             .build()
 
-        val preview = Preview.Builder()
+        val previewBuilder = Preview.Builder()
             .setResolutionSelector(docResolutionSelector)
             .setTargetRotation(targetRotation)
+
+        Camera2Interop.Extender(previewBuilder)
+            .setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            )
+            .setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_MODE,
+                CaptureRequest.CONTROL_AE_MODE_ON
+            )
+
+        val preview = previewBuilder
             .build()
             .apply {
                 setSurfaceProvider { request ->
@@ -87,7 +116,7 @@ class CameraXController(
             }
 
         val imageCapture = ImageCapture.Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setResolutionSelector(docResolutionSelector)
             .setTargetRotation(targetRotation)
             .build()
@@ -116,6 +145,9 @@ class CameraXController(
         boundCamera = camera
         camera.cameraInfo.zoomState.value?.let { zoomState ->
             _maxZoom.value = zoomState.maxZoomRatio.coerceAtMost(8f)
+            if (_zoomRatio.value > 1.01f) {
+                camera.cameraControl.setZoomRatio(_zoomRatio.value.coerceIn(1f, _maxZoom.value))
+            }
         }
         if (_torchEnabled.value) {
             camera.cameraControl.enableTorch(true)
@@ -126,6 +158,22 @@ class CameraXController(
         previewUseCase?.targetRotation = rotation
         imageCaptureUseCase?.targetRotation = rotation
         imageAnalysisUseCase?.targetRotation = rotation
+    }
+
+    fun setCaptureMode(mode: ScanCaptureMode, previousMode: ScanCaptureMode?) {
+        analyzer.captureMode = mode
+        analyzer.resetTracker()
+        // On Z Fold 7's 200MP main sensor, ~1.8x zoom lets users hold ID cards at ~20cm
+        // (cleanly outside minimum focus distance while filling the frame).
+        if (mode == ScanCaptureMode.ID_CARD && previousMode != ScanCaptureMode.ID_CARD) {
+            if (_zoomRatio.value < 1.3f && _maxZoom.value >= 1.8f) {
+                setZoomRatio(1.8f)
+            }
+        } else if (previousMode == ScanCaptureMode.ID_CARD && mode != ScanCaptureMode.ID_CARD) {
+            if (_zoomRatio.value in 1.7f..1.9f) {
+                setZoomRatio(1.0f)
+            }
+        }
     }
 
     fun toggleTorch() {
@@ -140,17 +188,56 @@ class CameraXController(
         boundCamera?.cameraControl?.setZoomRatio(clamped)
     }
 
-    fun focusAtNormalizedPoint(normX: Float, normY: Float) {
+    /**
+     * Focuses and meters using exact buffer coordinates produced by [MutableCoordinateTransformer].
+     */
+    fun focusAtSurfacePoint(surfaceOffset: Offset, surfaceResolution: Size) {
         val camera = boundCamera ?: return
-        val factory = SurfaceOrientedMeteringPointFactory(1f, 1f)
-        val point = factory.createPoint(normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f))
-        val action = FocusMeteringAction.Builder(
-            point,
-            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-        )
-            .setAutoCancelDuration(3, TimeUnit.SECONDS)
+        if (surfaceResolution.width <= 0 || surfaceResolution.height <= 0) return
+
+        val w = surfaceResolution.width.toFloat()
+        val h = surfaceResolution.height.toFloat()
+        val x = surfaceOffset.x.coerceIn(0f, w)
+        val y = surfaceOffset.y.coerceIn(0f, h)
+
+        val factory = SurfaceOrientedMeteringPointFactory(w, h)
+        val afPoint = factory.createPoint(x, y, 0.14f)
+        val aePoint = factory.createPoint(x, y, 0.24f)
+
+        val action = FocusMeteringAction.Builder(afPoint, FocusMeteringAction.FLAG_AF)
+            .addPoint(aePoint, FocusMeteringAction.FLAG_AE)
+            .setAutoCancelDuration(4, TimeUnit.SECONDS)
             .build()
-        camera.cameraControl.startFocusAndMetering(action)
+
+        val seq = focusSequence.incrementAndGet()
+        _focusLockState.value = FocusLockState.FOCUSING
+
+        val future = camera.cameraControl.startFocusAndMetering(action)
+        future.addListener(
+            {
+                if (focusSequence.get() != seq) return@addListener
+                val focused = runCatching { future.get().isFocusSuccessful }.getOrDefault(false)
+                _focusLockState.value = if (focused) FocusLockState.FOCUSED else FocusLockState.FAILED
+                mainHandler.postDelayed(
+                    {
+                        if (focusSequence.get() == seq) {
+                            _focusLockState.value = FocusLockState.IDLE
+                        }
+                    },
+                    1700L
+                )
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+    }
+
+    fun focusAtCenter() {
+        val req = _surfaceRequest.value ?: return
+        val res = req.resolution
+        focusAtSurfacePoint(
+            surfaceOffset = Offset(res.width * 0.5f, res.height * 0.5f),
+            surfaceResolution = res
+        )
     }
 
     fun captureDocumentPhoto(
@@ -188,6 +275,7 @@ class CameraXController(
     }
 
     fun release() {
+        mainHandler.removeCallbacksAndMessages(null)
         runCatching { cameraProvider?.unbindAll() }
         analysisExecutor.shutdown()
         captureExecutor.shutdown()

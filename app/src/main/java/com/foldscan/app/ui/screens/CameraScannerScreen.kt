@@ -1,12 +1,17 @@
 package com.foldscan.app.ui.screens
 
 import android.content.res.Configuration
+import android.util.Size
 import androidx.camera.compose.CameraXViewfinder
 import androidx.camera.core.SurfaceRequest
+import androidx.camera.viewfinder.compose.MutableCoordinateTransformer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,10 +24,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +38,7 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Description
@@ -55,7 +61,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,17 +74,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.foldscan.app.R
 import com.foldscan.app.core.fold.FoldLayoutMode
 import com.foldscan.app.core.fold.FoldPostureState
 import com.foldscan.app.core.model.DetectedQuadResult
+import com.foldscan.app.core.model.FocusLockState
+import com.foldscan.app.core.model.NormalizedPoint
 import com.foldscan.app.core.model.ScanCaptureMode
 import com.foldscan.app.core.model.ScanFilter
 import com.foldscan.app.core.model.ScannedDocument
@@ -89,9 +101,11 @@ import com.foldscan.app.ui.components.ScannedPageThumbnailStrip
 import com.foldscan.app.ui.components.ShutterButton
 import com.foldscan.app.ui.components.rememberLoadedBitmap
 import com.foldscan.app.ui.theme.FoldColors
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Adaptive Camera Scanner Screen built natively around Samsung Galaxy Z Fold 7 form factors:
@@ -108,6 +122,7 @@ fun CameraScannerScreen(
     torchEnabled: Boolean,
     zoomRatio: Float,
     maxZoom: Float,
+    focusLockState: FocusLockState,
     detectedQuad: DetectedQuadResult,
     captureMode: ScanCaptureMode,
     selectedFilter: ScanFilter,
@@ -119,7 +134,9 @@ fun CameraScannerScreen(
     onCaptureClick: () -> Unit,
     onToggleTorch: () -> Unit,
     onCycleZoom: () -> Unit,
-    onTapToFocus: (Float, Float) -> Unit,
+    onPinchZoom: (Float) -> Unit,
+    onTapToFocus: (Offset, Size) -> Unit,
+    onRefocusCenter: () -> Unit,
     onSelectCaptureMode: (ScanCaptureMode) -> Unit,
     onSelectFilter: (ScanFilter) -> Unit,
     onToggleAutoCapture: () -> Unit,
@@ -162,6 +179,7 @@ fun CameraScannerScreen(
                     torchEnabled = torchEnabled,
                     zoomRatio = zoomRatio,
                     maxZoom = maxZoom,
+                    focusLockState = focusLockState,
                     detectedQuad = detectedQuad,
                     captureMode = captureMode,
                     selectedFilter = selectedFilter,
@@ -171,7 +189,9 @@ fun CameraScannerScreen(
                     onCaptureClick = onCaptureClick,
                     onToggleTorch = onToggleTorch,
                     onCycleZoom = onCycleZoom,
+                    onPinchZoom = onPinchZoom,
                     onTapToFocus = onTapToFocus,
+                    onRefocusCenter = onRefocusCenter,
                     onSelectCaptureMode = onSelectCaptureMode,
                     onSelectFilter = onSelectFilter,
                     onToggleAutoCapture = onToggleAutoCapture,
@@ -188,6 +208,7 @@ fun CameraScannerScreen(
                     surfaceRequest = surfaceRequest,
                     torchEnabled = torchEnabled,
                     zoomRatio = zoomRatio,
+                    focusLockState = focusLockState,
                     detectedQuad = detectedQuad,
                     captureMode = captureMode,
                     selectedFilter = selectedFilter,
@@ -198,7 +219,9 @@ fun CameraScannerScreen(
                     onCaptureClick = onCaptureClick,
                     onToggleTorch = onToggleTorch,
                     onCycleZoom = onCycleZoom,
+                    onPinchZoom = onPinchZoom,
                     onTapToFocus = onTapToFocus,
+                    onRefocusCenter = onRefocusCenter,
                     onSelectCaptureMode = onSelectCaptureMode,
                     onSelectFilter = onSelectFilter,
                     onToggleAutoCapture = onToggleAutoCapture,
@@ -218,6 +241,7 @@ fun CameraScannerScreen(
                     surfaceRequest = surfaceRequest,
                     torchEnabled = torchEnabled,
                     zoomRatio = zoomRatio,
+                    focusLockState = focusLockState,
                     detectedQuad = detectedQuad,
                     captureMode = captureMode,
                     selectedFilter = selectedFilter,
@@ -228,7 +252,9 @@ fun CameraScannerScreen(
                     onCaptureClick = onCaptureClick,
                     onToggleTorch = onToggleTorch,
                     onCycleZoom = onCycleZoom,
+                    onPinchZoom = onPinchZoom,
                     onTapToFocus = onTapToFocus,
+                    onRefocusCenter = onRefocusCenter,
                     onSelectCaptureMode = onSelectCaptureMode,
                     onSelectFilter = onSelectFilter,
                     onToggleAutoCapture = onToggleAutoCapture,
@@ -252,30 +278,81 @@ fun CameraScannerScreen(
 @Composable
 private fun CameraViewfinderStage(
     surfaceRequest: SurfaceRequest?,
+    focusLockState: FocusLockState,
     detectedQuad: DetectedQuadResult,
     captureMode: ScanCaptureMode,
-    onTapToFocus: (Float, Float) -> Unit,
+    onTapToFocus: (Offset, Size) -> Unit,
+    onPinchZoom: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val configuration = LocalConfiguration.current
-    val isPortrait = configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
+    var stageSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val coordinateTransformer = remember { MutableCoordinateTransformer() }
+
+    val transformationInfo by produceState<SurfaceRequest.TransformationInfo?>(null, surfaceRequest) {
+        val req = surfaceRequest
+        if (req == null) {
+            value = null
+            return@produceState
+        }
+        val listener = SurfaceRequest.TransformationInfoListener { info -> value = info }
+        req.setTransformationInfoListener(Runnable::run, listener)
+        try {
+            awaitCancellation()
+        } finally {
+            req.clearTransformationInfoListener()
+        }
+    }
 
     LaunchedEffect(focusTapOffset) {
         if (focusTapOffset != null) {
-            delay(1100)
+            delay(1650)
             focusTapOffset = null
         }
     }
 
-    val sensorAspect = remember(surfaceRequest, isPortrait) {
+    // Automatic center-of-ID-card AF lock so Z Fold 7 focuses on the card rather than desk background
+    var lastAutoAfTimeMs by remember { mutableLongStateOf(0L) }
+    var lastAutoAfCenter by remember { mutableStateOf<NormalizedPoint?>(null) }
+    LaunchedEffect(captureMode, detectedQuad.quad, detectedQuad.confidence, surfaceRequest, stageSizePx) {
+        val req = surfaceRequest ?: return@LaunchedEffect
+        val quad = detectedQuad.quad ?: return@LaunchedEffect
+        if (captureMode != ScanCaptureMode.ID_CARD || detectedQuad.confidence < 0.54f) return@LaunchedEffect
+        if (stageSizePx.width <= 0 || stageSizePx.height <= 0) return@LaunchedEffect
+        if (focusLockState == FocusLockState.FOCUSING) return@LaunchedEffect
+
+        val center = quad.center()
+        val now = System.currentTimeMillis()
+        val movedEnough = lastAutoAfCenter?.let { prev ->
+            hypot(prev.x - center.x, prev.y - center.y) > 0.12f
+        } ?: true
+
+        if (movedEnough && (now - lastAutoAfTimeMs) >= 1800L) {
+            lastAutoAfTimeMs = now
+            lastAutoAfCenter = center
+            val uiOffset = Offset(center.x * stageSizePx.width, center.y * stageSizePx.height)
+            focusTapOffset = uiOffset
+            val surfaceCoords = with(coordinateTransformer) { uiOffset.transform() }
+            onTapToFocus(surfaceCoords, req.resolution)
+        }
+    }
+
+    // Use TransformationInfo rotationDegrees & cropRect so Fold 7 unfolded (2184x1968) never stretches!
+    val uprightAspect = remember(surfaceRequest, transformationInfo, configuration) {
+        val info = transformationInfo
         val res = surfaceRequest?.resolution
-        if (res == null || res.width <= 0 || res.height <= 0) {
-            if (isPortrait) 0.75f else 1.333f
+        val cropW = info?.cropRect?.width()?.takeIf { it > 0 } ?: res?.width ?: 4
+        val cropH = info?.cropRect?.height()?.takeIf { it > 0 } ?: res?.height ?: 3
+        val rotated = if (info != null) {
+            info.rotationDegrees == 90 || info.rotationDegrees == 270
         } else {
-            val minSide = min(res.width, res.height).toFloat()
-            val maxSide = max(res.width, res.height).toFloat()
-            if (isPortrait) minSide / maxSide else maxSide / minSide
+            configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
+        }
+        if (rotated) {
+            cropH.toFloat() / max(1, cropW).toFloat()
+        } else {
+            cropW.toFloat() / max(1, cropH).toFloat()
         }
     }
 
@@ -287,29 +364,51 @@ private fun CameraViewfinderStage(
     ) {
         BoxWithConstraints(
             modifier = Modifier
-                .aspectRatio(sensorAspect)
+                .aspectRatio(uprightAspect)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color.Black)
+                .onSizeChanged { stageSizePx = it }
                 .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        focusTapOffset = offset
-                        val nx = (offset.x / max(1, size.width).toFloat()).coerceIn(0f, 1f)
-                        val ny = (offset.y / max(1, size.height).toFloat()).coerceIn(0f, 1f)
-                        onTapToFocus(nx, ny)
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val activePointers = event.changes.count { it.pressed }
+                            if (activePointers >= 2) {
+                                val zoomChange = event.calculateZoom()
+                                if (abs(zoomChange - 1f) > 0.01f) {
+                                    onPinchZoom(zoomChange)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
                 }
         ) {
-            if (surfaceRequest != null) {
+            val req = surfaceRequest
+            if (req != null) {
                 CameraXViewfinder(
-                    surfaceRequest = surfaceRequest,
+                    surfaceRequest = req,
+                    coordinateTransformer = coordinateTransformer,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(req, coordinateTransformer) {
+                            detectTapGestures { tapCoords ->
+                                focusTapOffset = tapCoords
+                                val surfaceCoords = with(coordinateTransformer) {
+                                    tapCoords.transform()
+                                }
+                                onTapToFocus(surfaceCoords, req.resolution)
+                            }
+                        }
                 )
             }
             QuadOverlay(
                 detectedQuad = detectedQuad,
                 captureMode = captureMode,
                 tapFocusOffset = focusTapOffset,
+                focusLockState = focusLockState,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -323,6 +422,7 @@ private fun CoverCompactScannerLayout(
     torchEnabled: Boolean,
     zoomRatio: Float,
     maxZoom: Float,
+    focusLockState: FocusLockState,
     detectedQuad: DetectedQuadResult,
     captureMode: ScanCaptureMode,
     selectedFilter: ScanFilter,
@@ -332,7 +432,9 @@ private fun CoverCompactScannerLayout(
     onCaptureClick: () -> Unit,
     onToggleTorch: () -> Unit,
     onCycleZoom: () -> Unit,
-    onTapToFocus: (Float, Float) -> Unit,
+    onPinchZoom: (Float) -> Unit,
+    onTapToFocus: (Offset, Size) -> Unit,
+    onRefocusCenter: () -> Unit,
     onSelectCaptureMode: (ScanCaptureMode) -> Unit,
     onSelectFilter: (ScanFilter) -> Unit,
     onToggleAutoCapture: () -> Unit,
@@ -370,6 +472,14 @@ private fun CoverCompactScannerLayout(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                IconButton(onClick = onRefocusCenter, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.CenterFocusStrong,
+                        contentDescription = stringResource(R.string.action_refocus),
+                        tint = if (focusLockState == FocusLockState.FOCUSED) FoldColors.EmeraldLock else FoldColors.CyanAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = FoldColors.SurfaceElevated,
@@ -383,7 +493,7 @@ private fun CoverCompactScannerLayout(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
-                IconButton(onClick = onToggleTorch, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onToggleTorch, modifier = Modifier.size(34.dp)) {
                     Icon(
                         imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
                         contentDescription = null,
@@ -391,7 +501,7 @@ private fun CoverCompactScannerLayout(
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                IconButton(onClick = onLaunchMlKitScanner, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onLaunchMlKitScanner, modifier = Modifier.size(34.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = stringResource(R.string.action_mlkit_scan),
@@ -405,9 +515,11 @@ private fun CoverCompactScannerLayout(
         // Upper Viewfinder
         CameraViewfinderStage(
             surfaceRequest = surfaceRequest,
+            focusLockState = focusLockState,
             detectedQuad = detectedQuad,
             captureMode = captureMode,
             onTapToFocus = onTapToFocus,
+            onPinchZoom = onPinchZoom,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -493,6 +605,7 @@ private fun FlexTabletopScannerLayout(
     surfaceRequest: SurfaceRequest?,
     torchEnabled: Boolean,
     zoomRatio: Float,
+    focusLockState: FocusLockState,
     detectedQuad: DetectedQuadResult,
     captureMode: ScanCaptureMode,
     selectedFilter: ScanFilter,
@@ -503,7 +616,9 @@ private fun FlexTabletopScannerLayout(
     onCaptureClick: () -> Unit,
     onToggleTorch: () -> Unit,
     onCycleZoom: () -> Unit,
-    onTapToFocus: (Float, Float) -> Unit,
+    onPinchZoom: (Float) -> Unit,
+    onTapToFocus: (Offset, Size) -> Unit,
+    onRefocusCenter: () -> Unit,
     onSelectCaptureMode: (ScanCaptureMode) -> Unit,
     onSelectFilter: (ScanFilter) -> Unit,
     onToggleAutoCapture: () -> Unit,
@@ -527,9 +642,11 @@ private fun FlexTabletopScannerLayout(
         ) {
             CameraViewfinderStage(
                 surfaceRequest = surfaceRequest,
+                focusLockState = focusLockState,
                 detectedQuad = detectedQuad,
                 captureMode = captureMode,
                 onTapToFocus = onTapToFocus,
+                onPinchZoom = onPinchZoom,
                 modifier = Modifier.fillMaxSize()
             )
             PostureBadge(
@@ -584,6 +701,13 @@ private fun FlexTabletopScannerLayout(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalIconButton(onClick = onOpenLibrary) {
                             Icon(Icons.Rounded.FolderOpen, contentDescription = null)
+                        }
+                        FilledTonalIconButton(onClick = onRefocusCenter) {
+                            Icon(
+                                Icons.Rounded.CenterFocusStrong,
+                                contentDescription = stringResource(R.string.action_refocus),
+                                tint = if (focusLockState == FocusLockState.FOCUSED) FoldColors.EmeraldLock else FoldColors.CyanAccent
+                            )
                         }
                         FilledTonalIconButton(onClick = onToggleTorch) {
                             Icon(
@@ -691,6 +815,7 @@ private fun DualPaneScannerLayout(
     surfaceRequest: SurfaceRequest?,
     torchEnabled: Boolean,
     zoomRatio: Float,
+    focusLockState: FocusLockState,
     detectedQuad: DetectedQuadResult,
     captureMode: ScanCaptureMode,
     selectedFilter: ScanFilter,
@@ -701,7 +826,9 @@ private fun DualPaneScannerLayout(
     onCaptureClick: () -> Unit,
     onToggleTorch: () -> Unit,
     onCycleZoom: () -> Unit,
-    onTapToFocus: (Float, Float) -> Unit,
+    onPinchZoom: (Float) -> Unit,
+    onTapToFocus: (Offset, Size) -> Unit,
+    onRefocusCenter: () -> Unit,
     onSelectCaptureMode: (ScanCaptureMode) -> Unit,
     onSelectFilter: (ScanFilter) -> Unit,
     onToggleAutoCapture: () -> Unit,
@@ -759,6 +886,14 @@ private fun DualPaneScannerLayout(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = onRefocusCenter, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Rounded.CenterFocusStrong,
+                            contentDescription = stringResource(R.string.action_refocus),
+                            tint = if (focusLockState == FocusLockState.FOCUSED) FoldColors.EmeraldLock else FoldColors.CyanAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = FoldColors.SurfaceElevated,
@@ -785,9 +920,11 @@ private fun DualPaneScannerLayout(
 
             CameraViewfinderStage(
                 surfaceRequest = surfaceRequest,
+                focusLockState = focusLockState,
                 detectedQuad = detectedQuad,
                 captureMode = captureMode,
                 onTapToFocus = onTapToFocus,
+                onPinchZoom = onPinchZoom,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()

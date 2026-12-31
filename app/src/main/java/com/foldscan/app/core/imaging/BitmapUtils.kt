@@ -75,8 +75,11 @@ object BitmapUtils {
         }
     }
 
-    fun detectQuadFromBitmap(bitmap: Bitmap): com.foldscan.app.core.model.QuadPoints {
-        val maxSide = 220f
+    fun detectQuadOrNullFromBitmap(
+        bitmap: Bitmap,
+        captureMode: com.foldscan.app.core.model.ScanCaptureMode = com.foldscan.app.core.model.ScanCaptureMode.DOCUMENT
+    ): com.foldscan.app.core.model.QuadPoints? {
+        val maxSide = 256f
         val scale = min(1f, maxSide / max(bitmap.width, bitmap.height).toFloat())
         val sw = max(48, (bitmap.width * scale).toInt())
         val sh = max(48, (bitmap.height * scale).toInt())
@@ -93,8 +96,21 @@ object BitmapUtils {
             val b = c and 0xFF
             luma[i] = ((r * 77 + g * 150 + b * 29) ushr 8).toByte()
         }
-        return DocumentEdgeDetector.detectDocumentQuad(luma, sw, sh)?.first
-            ?: com.foldscan.app.core.model.QuadPoints.FULL_FRAME
+        return DocumentEdgeDetector.detectDocumentQuad(luma, sw, sh, captureMode = captureMode)?.first
+    }
+
+    fun detectQuadFromBitmap(
+        bitmap: Bitmap,
+        captureMode: com.foldscan.app.core.model.ScanCaptureMode = com.foldscan.app.core.model.ScanCaptureMode.DOCUMENT
+    ): com.foldscan.app.core.model.QuadPoints {
+        val detected = detectQuadOrNullFromBitmap(bitmap, captureMode)
+        if (detected != null) return detected
+        return if (captureMode == com.foldscan.app.core.model.ScanCaptureMode.ID_CARD) {
+            val aspect = bitmap.width.toFloat() / max(1, bitmap.height).toFloat()
+            com.foldscan.app.core.model.QuadPoints.idCardGuide(aspect)
+        } else {
+            com.foldscan.app.core.model.QuadPoints.FULL_FRAME
+        }
     }
 
     fun saveJpeg(bitmap: Bitmap, file: File, quality: Int = 92) {

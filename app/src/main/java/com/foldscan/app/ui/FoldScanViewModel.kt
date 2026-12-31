@@ -182,7 +182,7 @@ class FoldScanViewModel(application: Application) : AndroidViewModel(application
             return
         }
         _isProcessingCapture.value = true
-        val corners = _detectedQuad.value.quad?.takeIf { it.isValid() } ?: QuadPoints.FULL_FRAME
+        val liveQuad = _detectedQuad.value.takeIf { it.confidence >= 0.52f }?.quad?.takeIf { it.isValid() }
         val filter = _selectedFilter.value
         val mode = _captureMode.value
         val targetDocId = _activeDocumentId.value
@@ -190,6 +190,9 @@ class FoldScanViewModel(application: Application) : AndroidViewModel(application
 
         viewModelScope.launch {
             try {
+                val corners = liveQuad ?: kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    BitmapUtils.detectQuadFromBitmap(rawBitmap, mode)
+                }
                 val (doc, createdPages) = repository.addCapturedFrame(
                     targetDocId = targetDocId,
                     rawBitmap = rawBitmap,

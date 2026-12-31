@@ -3,6 +3,7 @@ package com.foldscan.app.core.imaging
 import com.foldscan.app.core.model.DetectedQuadResult
 import com.foldscan.app.core.model.NormalizedPoint
 import com.foldscan.app.core.model.QuadPoints
+import com.foldscan.app.core.model.ScanCaptureMode
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.hypot
@@ -11,34 +12,29 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Pure Kotlin real-time document quadrilateral detector designed for CameraX ImageAnalysis frames.
- * Downscales input luminance planes into a fast analysis grid (~192px max dim), computes smoothed
- * Sobel gradients, scans outer boundary rays to reject interior printed text, fits 4 lines via
- * deterministic RANSAC, intersects corners, and validates document geometry.
+ * Pure Kotlin real-time document & ID card quadrilateral detector designed for CameraX frames.
+ * Uses directional Sobel gradients (|Gy| for top/bottom, |Gx| for left/right), outer-vs-center
+ * contrast validation, two-pass cross-restricted ray refinement, and RANSAC + orthogonal line fit.
  */
 object DocumentEdgeDetector {
 
     private data class Point2f(val x: Float, val y: Float)
     private data class Line2f(val a: Float, val b: Float, val c: Float) {
-        // Line equation: a*x + b*y + c = 0, normalized with hypot(a, b) == 1
         fun distanceTo(p: Point2f): Float = abs(a * p.x + b * p.y + c)
+        fun yAt(x: Float): Float? = if (abs(b) > 1e-4f) -(a * x + c) / b else null
+        fun xAt(y: Float): Float? = if (abs(a) > 1e-4f) -(b * y + c) / a else null
     }
 
-    /**
-     * Detects document corners from an 8-bit grayscale/Y-plane buffer.
-     * Returns normalized [QuadPoints] in [0f..1f] coordinates plus confidence [0f..1f], or null if
-     * no clear quadrilateral document boundary is present.
-     */
     fun detectDocumentQuad(
         luma: ByteArray,
         srcWidth: Int,
         srcHeight: Int,
-        srcRowStride: Int = srcWidth
+        srcRowStride: Int = srcWidth,
+        captureMode: ScanCaptureMode = ScanCaptureMode.DOCUMENT
     ): Pair<QuadPoints, Float>? {
         if (srcWidth < 32 || srcHeight < 32 || luma.isEmpty()) return null
 
-        // Downscale to compact analysis buffer (max 192px on longest side) for <6ms frame latency
-        val maxSide = 192
+        val maxSide = 256
         val scale = max(srcWidth, srcHeight).toFloat() / maxSide.toFloat()
         val w = max(48, (srcWidth / scale).toInt())
         val h = max(48, (srcHeight / scale).toInt())
@@ -54,7 +50,7 @@ object DocumentEdgeDetector {
             }
         }
 
-        // 3x3 Gaussian-weighted smoothing to suppress paper grain and fine text
+        // 3x3 Gaussian smoothing
         val smooth = IntArray(w * h)
         for (y in 1 until h - 1) {
             val rPrev = (y - 1) * w
@@ -68,9 +64,11 @@ object DocumentEdgeDetector {
             }
         }
 
-        // Compute Sobel gradient magnitude
-        val mag = IntArray(w * h)
-        var sumMag = 0L
+        // Directional Sobel magnitudes: |Gx| for vertical borders, |Gy| for horizontal borders
+        val magX = IntArray(w * h)
+        val magY = IntArray(w * h)
+        var sumGx = 0L
+        var sumGy = 0L
         var count = 0
         for (y in 2 until h - 2) {
             val rPrev = (y - 1) * w
@@ -82,65 +80,116 @@ object DocumentEdgeDetector {
                     smooth[rNext + x - 1] + smooth[rNext + x + 1]
                 val gy = -smooth[rPrev + x - 1] - 2 * smooth[rPrev + x] - smooth[rPrev + x + 1] +
                     smooth[rNext + x - 1] + 2 * smooth[rNext + x] + smooth[rNext + x + 1]
-                val m = abs(gx) + abs(gy)
-                mag[rCurr + x] = m
-                sumMag += m
+                val ax = abs(gx)
+                val ay = abs(gy)
+                magX[rCurr + x] = ax
+                magY[rCurr + x] = ay
+                sumGx += ax
+                sumGy += ay
                 count++
             }
         }
 
         if (count == 0) return null
-        val meanMag = sumMag.toFloat() / count.toFloat()
-        val edgeThreshold = max(36f, meanMag * 2.15f).toInt()
+        val meanGx = sumGx.toFloat() / count.toFloat()
+        val meanGy = sumGy.toFloat() / count.toFloat()
+        val threshX = max(22f, meanGx * 1.85f).toInt()
+        val threshY = max(22f, meanGy * 1.85f).toInt()
 
-        val marginX = max(3, (w * 0.03f).toInt())
-        val marginY = max(3, (h * 0.03f).toInt())
-        val samplesPerSide = 26
+        // Measure outer background vs central subject luma for contrast-transition edge selection
+        val outerLuma = estimateOuterLuma(smooth, w, h)
+        val centerLuma = estimateCenterLuma(smooth, w, h)
+        val hasContrastJump = abs(centerLuma - outerLuma) >= 14f
 
-        // Scan inward from all 4 image edges to pick outer paper boundary points (skipping interior text)
-        val topPts = ArrayList<Point2f>(samplesPerSide)
-        val bottomPts = ArrayList<Point2f>(samplesPerSide)
-        val leftPts = ArrayList<Point2f>(samplesPerSide)
-        val rightPts = ArrayList<Point2f>(samplesPerSide)
-
-        for (i in 0 until samplesPerSide) {
-            val frac = 0.14f + 0.72f * (i.toFloat() / (samplesPerSide - 1))
-            val x = (frac * w).toInt().coerceIn(marginX, w - marginX - 1)
-
-            // Top -> inward
-            findFirstStrongPeakY(mag, w, x, marginY, (h * 0.45f).toInt(), 1, edgeThreshold)?.let {
-                topPts.add(Point2f(x.toFloat(), it.toFloat()))
-            }
-            // Bottom -> inward
-            findFirstStrongPeakY(mag, w, x, h - marginY - 1, (h * 0.55f).toInt(), -1, edgeThreshold)?.let {
-                bottomPts.add(Point2f(x.toFloat(), it.toFloat()))
-            }
-
-            val y = (frac * h).toInt().coerceIn(marginY, h - marginY - 1)
-            // Left -> inward
-            findFirstStrongPeakX(mag, w, y, marginX, (w * 0.45f).toInt(), 1, edgeThreshold)?.let {
-                leftPts.add(Point2f(it.toFloat(), y.toFloat()))
-            }
-            // Right -> inward
-            findFirstStrongPeakX(mag, w, y, w - marginX - 1, (w * 0.55f).toInt(), -1, edgeThreshold)?.let {
-                rightPts.add(Point2f(it.toFloat(), y.toFloat()))
-            }
-        }
-
-        if (topPts.size < 6 || bottomPts.size < 6 || leftPts.size < 6 || rightPts.size < 6) {
-            return null
-        }
+        val isIdMode = captureMode == ScanCaptureMode.ID_CARD
+        val marginX = max(3, (w * (if (isIdMode) 0.04f else 0.025f)).toInt())
+        val marginY = max(3, (h * (if (isIdMode) 0.11f else 0.025f)).toInt())
+        val maxScanYTop = (h * 0.48f).toInt()
+        val minScanYBot = (h * 0.52f).toInt()
+        val maxScanXLeft = (w * 0.48f).toInt()
+        val minScanXRight = (w * 0.52f).toInt()
 
         val inlierTol = max(2.2f, min(w, h) * 0.022f)
-        val topFit = fitLineRansac(topPts, inlierTol, expectHorizontal = true) ?: return null
-        val bottomFit = fitLineRansac(bottomPts, inlierTol, expectHorizontal = true) ?: return null
-        val leftFit = fitLineRansac(leftPts, inlierTol, expectHorizontal = false) ?: return null
-        val rightFit = fitLineRansac(rightPts, inlierTol, expectHorizontal = false) ?: return null
 
-        val tl = intersect(topFit.first, leftFit.first) ?: return null
-        val tr = intersect(topFit.first, rightFit.first) ?: return null
-        val br = intersect(bottomFit.first, rightFit.first) ?: return null
-        val bl = intersect(bottomFit.first, leftFit.first) ?: return null
+        // PASS 1: Coarse directional scans
+        val xStart1 = if (isIdMode) 0.22f else 0.16f
+        val xEnd1 = if (isIdMode) 0.78f else 0.84f
+        val yStart1 = if (isIdMode) 0.28f else 0.16f
+        val yEnd1 = if (isIdMode) 0.72f else 0.84f
+
+        val topPts1 = scanVerticalRays(
+            magY, smooth, w, h, xStart1, xEnd1, marginY, maxScanYTop, step = 1,
+            threshY, outerLuma, centerLuma, hasContrastJump
+        )
+        val bottomPts1 = scanVerticalRays(
+            magY, smooth, w, h, xStart1, xEnd1, h - marginY - 1, minScanYBot, step = -1,
+            threshY, outerLuma, centerLuma, hasContrastJump
+        )
+        val leftPts1 = scanHorizontalRays(
+            magX, smooth, w, h, yStart1, yEnd1, marginX, maxScanXLeft, step = 1,
+            threshX, outerLuma, centerLuma, hasContrastJump
+        )
+        val rightPts1 = scanHorizontalRays(
+            magX, smooth, w, h, yStart1, yEnd1, w - marginX - 1, minScanXRight, step = -1,
+            threshX, outerLuma, centerLuma, hasContrastJump
+        )
+
+        var topFit = fitLineRansac(topPts1, inlierTol, expectHorizontal = true)
+        var bottomFit = fitLineRansac(bottomPts1, inlierTol, expectHorizontal = true)
+        var leftFit = fitLineRansac(leftPts1, inlierTol, expectHorizontal = false)
+        var rightFit = fitLineRansac(rightPts1, inlierTol, expectHorizontal = false)
+
+        // PASS 2: Cross-restricted refinement using detected vertical/horizontal bounds
+        val estTopY = topFit?.first?.yAt(w * 0.5f)
+        val estBotY = bottomFit?.first?.yAt(w * 0.5f)
+        val estLeftX = leftFit?.first?.xAt(h * 0.5f)
+        val estRightX = rightFit?.first?.xAt(h * 0.5f)
+
+        if (estTopY != null && estBotY != null && estBotY - estTopY > h * 0.14f) {
+            val padY = (estBotY - estTopY) * 0.14f
+            val ryStart = ((estTopY + padY) / h).coerceIn(0.06f, 0.48f)
+            val ryEnd = ((estBotY - padY) / h).coerceIn(0.52f, 0.94f)
+            if (ryEnd - ryStart >= 0.10f) {
+                val leftPts2 = scanHorizontalRays(
+                    magX, smooth, w, h, ryStart, ryEnd, marginX, maxScanXLeft, step = 1,
+                    threshX, outerLuma, centerLuma, hasContrastJump
+                )
+                val rightPts2 = scanHorizontalRays(
+                    magX, smooth, w, h, ryStart, ryEnd, w - marginX - 1, minScanXRight, step = -1,
+                    threshX, outerLuma, centerLuma, hasContrastJump
+                )
+                fitLineRansac(leftPts2, inlierTol, expectHorizontal = false)?.let { leftFit = it }
+                fitLineRansac(rightPts2, inlierTol, expectHorizontal = false)?.let { rightFit = it }
+            }
+        }
+
+        if (estLeftX != null && estRightX != null && estRightX - estLeftX > w * 0.18f) {
+            val padX = (estRightX - estLeftX) * 0.14f
+            val rxStart = ((estLeftX + padX) / w).coerceIn(0.05f, 0.48f)
+            val rxEnd = ((estRightX - padX) / w).coerceIn(0.52f, 0.95f)
+            if (rxEnd - rxStart >= 0.12f) {
+                val topPts2 = scanVerticalRays(
+                    magY, smooth, w, h, rxStart, rxEnd, marginY, maxScanYTop, step = 1,
+                    threshY, outerLuma, centerLuma, hasContrastJump
+                )
+                val bottomPts2 = scanVerticalRays(
+                    magY, smooth, w, h, rxStart, rxEnd, h - marginY - 1, minScanYBot, step = -1,
+                    threshY, outerLuma, centerLuma, hasContrastJump
+                )
+                fitLineRansac(topPts2, inlierTol, expectHorizontal = true)?.let { topFit = it }
+                fitLineRansac(bottomPts2, inlierTol, expectHorizontal = true)?.let { bottomFit = it }
+            }
+        }
+
+        val finalTop = topFit ?: return null
+        val finalBottom = bottomFit ?: return null
+        val finalLeft = leftFit ?: return null
+        val finalRight = rightFit ?: return null
+
+        val tl = intersect(finalTop.first, finalLeft.first) ?: return null
+        val tr = intersect(finalTop.first, finalRight.first) ?: return null
+        val br = intersect(finalBottom.first, finalRight.first) ?: return null
+        val bl = intersect(finalBottom.first, finalLeft.first) ?: return null
 
         val quad = QuadPoints(
             topLeft = NormalizedPoint((tl.x / w).coerceIn(0.01f, 0.99f), (tl.y / h).coerceIn(0.01f, 0.99f)),
@@ -149,82 +198,210 @@ object DocumentEdgeDetector {
             bottomLeft = NormalizedPoint((bl.x / w).coerceIn(0.01f, 0.99f), (bl.y / h).coerceIn(0.01f, 0.99f))
         )
 
-        if (!isGeometricallyValidQuad(quad, tl, tr, br, bl, w.toFloat(), h.toFloat())) {
+        if (!isGeometricallyValidQuad(quad, tl, tr, br, bl, w.toFloat(), h.toFloat(), captureMode)) {
             return null
         }
 
-        val avgInlierRatio = (topFit.second + bottomFit.second + leftFit.second + rightFit.second) / 4f
-        val areaFactor = (abs(quad.signedArea()) / 0.45f).coerceIn(0.5f, 1.0f)
+        val avgInlierRatio = (finalTop.second + finalBottom.second + finalLeft.second + finalRight.second) / 4f
+        val areaTarget = if (isIdMode) 0.18f else 0.42f
+        val areaFactor = (abs(quad.signedArea()) / areaTarget).coerceIn(0.55f, 1.0f)
         val confidence = (avgInlierRatio * 0.8f + areaFactor * 0.2f).coerceIn(0f, 1f)
         if (confidence < 0.48f) return null
 
         return quad to confidence
     }
 
-    private fun findFirstStrongPeakY(
-        mag: IntArray,
+    private fun scanVerticalRays(
+        magY: IntArray,
+        smooth: IntArray,
         w: Int,
+        h: Int,
+        fracStart: Float,
+        fracEnd: Float,
+        startY: Int,
+        endY: Int,
+        step: Int,
+        threshold: Int,
+        outerLuma: Float,
+        centerLuma: Float,
+        hasContrastJump: Boolean
+    ): List<Point2f> {
+        val samples = 26
+        val pts = ArrayList<Point2f>(samples)
+        val span = (fracEnd - fracStart).coerceAtLeast(0.05f)
+        for (i in 0 until samples) {
+            val x = ((fracStart + span * (i.toFloat() / (samples - 1))) * w).toInt().coerceIn(3, w - 4)
+            findBestTransitionY(
+                magY, smooth, w, h, x, startY, endY, step, threshold,
+                outerLuma, centerLuma, hasContrastJump
+            )?.let { pts.add(Point2f(x.toFloat(), it.toFloat())) }
+        }
+        return pts
+    }
+
+    private fun scanHorizontalRays(
+        magX: IntArray,
+        smooth: IntArray,
+        w: Int,
+        h: Int,
+        fracStart: Float,
+        fracEnd: Float,
+        startX: Int,
+        endX: Int,
+        step: Int,
+        threshold: Int,
+        outerLuma: Float,
+        centerLuma: Float,
+        hasContrastJump: Boolean
+    ): List<Point2f> {
+        val samples = 26
+        val pts = ArrayList<Point2f>(samples)
+        val span = (fracEnd - fracStart).coerceAtLeast(0.05f)
+        for (i in 0 until samples) {
+            val y = ((fracStart + span * (i.toFloat() / (samples - 1))) * h).toInt().coerceIn(3, h - 4)
+            findBestTransitionX(
+                magX, smooth, w, y, startX, endX, step, threshold,
+                outerLuma, centerLuma, hasContrastJump
+            )?.let { pts.add(Point2f(it.toFloat(), y.toFloat())) }
+        }
+        return pts
+    }
+
+    private fun findBestTransitionY(
+        magY: IntArray,
+        smooth: IntArray,
+        w: Int,
+        h: Int,
         x: Int,
         startY: Int,
         endY: Int,
         step: Int,
-        threshold: Int
+        threshold: Int,
+        outerLuma: Float,
+        centerLuma: Float,
+        hasContrastJump: Boolean
     ): Int? {
+        var firstFallback: Int? = null
         var y = startY
         while (if (step > 0) y < endY else y > endY) {
-            val m = mag[y * w + x]
+            val m = magY[y * w + x]
             if (m >= threshold) {
-                // Local 1D peak refinement along scan direction
                 var bestY = y
                 var bestM = m
                 for (k in 1..3) {
                     val ny = y + step * k
-                    if (ny in 2 until (mag.size / w) - 2) {
-                        val nm = mag[ny * w + x]
+                    if (ny in 2 until h - 2) {
+                        val nm = magY[ny * w + x]
                         if (nm > bestM) {
                             bestM = nm
                             bestY = ny
                         }
                     }
                 }
-                return bestY
+                if (firstFallback == null) firstFallback = bestY
+                if (!hasContrastJump) return bestY
+
+                val outerIdx = (bestY - step * 3).coerceIn(1, h - 2) * w + x
+                val innerIdx = (bestY + step * 3).coerceIn(1, h - 2) * w + x
+                val outerPx = smooth[outerIdx].toFloat()
+                val innerPx = smooth[innerIdx].toFloat()
+                val outerDiff = abs(outerPx - outerLuma)
+                val innerDiff = abs(innerPx - centerLuma)
+                val crossDiff = abs(innerPx - outerPx)
+                if (crossDiff >= 12f && innerDiff < abs(innerPx - outerLuma) + 10f && outerDiff < abs(outerPx - centerLuma) + 16f) {
+                    return bestY
+                }
+                // Skip across local peak width before looking for next candidate
+                y = bestY + step * 4
+                continue
             }
             y += step
         }
-        return null
+        return firstFallback
     }
 
-    private fun findFirstStrongPeakX(
-        mag: IntArray,
+    private fun findBestTransitionX(
+        magX: IntArray,
+        smooth: IntArray,
         w: Int,
         y: Int,
         startX: Int,
         endX: Int,
         step: Int,
-        threshold: Int
+        threshold: Int,
+        outerLuma: Float,
+        centerLuma: Float,
+        hasContrastJump: Boolean
     ): Int? {
         val row = y * w
+        var firstFallback: Int? = null
         var x = startX
         while (if (step > 0) x < endX else x > endX) {
-            val m = mag[row + x]
+            val m = magX[row + x]
             if (m >= threshold) {
                 var bestX = x
                 var bestM = m
                 for (k in 1..3) {
                     val nx = x + step * k
                     if (nx in 2 until w - 2) {
-                        val nm = mag[row + nx]
+                        val nm = magX[row + nx]
                         if (nm > bestM) {
                             bestM = nm
                             bestX = nx
                         }
                     }
                 }
-                return bestX
+                if (firstFallback == null) firstFallback = bestX
+                if (!hasContrastJump) return bestX
+
+                val outerPx = smooth[row + (bestX - step * 3).coerceIn(1, w - 2)].toFloat()
+                val innerPx = smooth[row + (bestX + step * 3).coerceIn(1, w - 2)].toFloat()
+                val outerDiff = abs(outerPx - outerLuma)
+                val innerDiff = abs(innerPx - centerLuma)
+                val crossDiff = abs(innerPx - outerPx)
+                if (crossDiff >= 12f && innerDiff < abs(innerPx - outerLuma) + 10f && outerDiff < abs(outerPx - centerLuma) + 16f) {
+                    return bestX
+                }
+                x = bestX + step * 4
+                continue
             }
             x += step
         }
-        return null
+        return firstFallback
+    }
+
+    private fun estimateOuterLuma(smooth: IntArray, w: Int, h: Int): Float {
+        var sum = 0L
+        var cnt = 0
+        val bandY = max(2, (h * 0.05f).toInt())
+        val bandX = max(2, (w * 0.05f).toInt())
+        for (y in 1 until h - 1 step 2) {
+            val row = y * w
+            for (x in 1 until w - 1 step 2) {
+                if (y < bandY || y >= h - bandY || x < bandX || x >= w - bandX) {
+                    sum += smooth[row + x]
+                    cnt++
+                }
+            }
+        }
+        return if (cnt > 0) sum.toFloat() / cnt else 128f
+    }
+
+    private fun estimateCenterLuma(smooth: IntArray, w: Int, h: Int): Float {
+        var sum = 0L
+        var cnt = 0
+        val x0 = (w * 0.38f).toInt()
+        val x1 = (w * 0.62f).toInt()
+        val y0 = (h * 0.40f).toInt()
+        val y1 = (h * 0.60f).toInt()
+        for (y in y0 until y1 step 2) {
+            val row = y * w
+            for (x in x0 until x1 step 2) {
+                sum += smooth[row + x]
+                cnt++
+            }
+        }
+        return if (cnt > 0) sum.toFloat() / cnt else 128f
     }
 
     private fun fitLineRansac(
@@ -237,7 +414,6 @@ object DocumentEdgeDetector {
         var bestInliers = 0
         val n = pts.size
 
-        // Deterministic pair sampling covering full span
         for (i in 0 until n) {
             for (j in i + 2 until n step max(1, n / 8)) {
                 val p1 = pts[i]
@@ -247,9 +423,8 @@ object DocumentEdgeDetector {
                 val len = hypot(dx, dy)
                 if (len < 4f) continue
 
-                // Reject lines skewed > ~38 degrees away from expected orientation
-                if (expectHorizontal && abs(dy) > abs(dx) * 0.8f) continue
-                if (!expectHorizontal && abs(dx) > abs(dy) * 0.8f) continue
+                if (expectHorizontal && abs(dy) > abs(dx) * 0.72f) continue
+                if (!expectHorizontal && abs(dx) > abs(dy) * 0.72f) continue
 
                 val a = -dy / len
                 val b = dx / len
@@ -269,9 +444,8 @@ object DocumentEdgeDetector {
 
         val line = bestLine ?: return null
         val support = bestInliers.toFloat() / pts.size.toFloat()
-        if (support < 0.42f) return null
+        if (support < 0.40f) return null
 
-        // Refit least-squares orthogonal regression on inliers for smooth precision
         val inlierPts = pts.filter { line.distanceTo(it) <= tolerance }
         val refined = refitLineLeastSquares(inlierPts) ?: line
         return refined to support
@@ -299,7 +473,6 @@ object DocumentEdgeDetector {
             sxy += dx * dy
         }
 
-        // Principal direction eigenvector of covariance matrix
         val trace = sxx + syy
         val diff = sxx - syy
         val disc = sqrt(max(0f, diff * diff + 4f * sxy * sxy))
@@ -341,18 +514,35 @@ object DocumentEdgeDetector {
         rawBr: Point2f,
         rawBl: Point2f,
         w: Float,
-        h: Float
+        h: Float,
+        captureMode: ScanCaptureMode
     ): Boolean {
-        // Ensure raw intersections don't shoot wildly outside frame
         val rawPts = listOf(rawTl, rawTr, rawBr, rawBl)
         if (rawPts.any { it.x < -w * 0.12f || it.x > w * 1.12f || it.y < -h * 0.12f || it.y > h * 1.12f }) {
             return false
         }
         val pts = quad.asList()
         val area = abs(quad.signedArea())
-        if (area < 0.14f || area > 0.94f) return false
+        val minArea = when (captureMode) {
+            ScanCaptureMode.ID_CARD -> 0.045f
+            ScanCaptureMode.RECEIPT -> 0.06f
+            else -> 0.12f
+        }
+        if (area < minArea || area > 0.94f) return false
 
-        // Convexity & interior angles between 45° and 135°
+        // Aspect check in real image pixel coordinates for ID cards (~1.586:1 ISO/ID-1)
+        if (captureMode == ScanCaptureMode.ID_CARD) {
+            val topLen = hypot(rawTr.x - rawTl.x, rawTr.y - rawTl.y)
+            val botLen = hypot(rawBr.x - rawBl.x, rawBr.y - rawBl.y)
+            val leftLen = hypot(rawBl.x - rawTl.x, rawBl.y - rawTl.y)
+            val rightLen = hypot(rawBr.x - rawTr.x, rawBr.y - rawTr.y)
+            val avgW = (topLen + botLen) * 0.5f
+            val avgH = max(1f, (leftLen + rightLen) * 0.5f)
+            val aspect = avgW / avgH
+            val validCardAspect = (aspect in 1.15f..2.20f) || (aspect in 0.45f..0.87f)
+            if (!validCardAspect) return false
+        }
+
         var prevSign = 0f
         for (i in 0 until 4) {
             val a = pts[i]
@@ -373,10 +563,11 @@ object DocumentEdgeDetector {
             val dot = v1x * v2x + v1y * v2y
             val len1 = hypot(v1x, v1y)
             val len2 = hypot(v2x, v2y)
-            if (len1 < 0.12f || len2 < 0.12f) return false
+            val minSide = if (captureMode == ScanCaptureMode.ID_CARD) 0.09f else 0.12f
+            if (len1 < minSide || len2 < minSide) return false
             val cosAngle = (dot / (len1 * len2)).coerceIn(-1f, 1f)
             val angleDeg = Math.toDegrees(acos(cosAngle.toDouble()))
-            if (angleDeg < 45.0 || angleDeg > 135.0) return false
+            if (angleDeg < 50.0 || angleDeg > 130.0) return false
         }
         return true
     }
@@ -387,7 +578,7 @@ object DocumentEdgeDetector {
  * to trigger hands-free Auto-Capture (ideal for Galaxy Z Fold 7 Tabletop Flex Mode & Cover quick scan).
  */
 class QuadStabilityTracker(
-    private val autoCaptureHoldMs: Long = 850L,
+    private val autoCaptureHoldMs: Long = 800L,
     private val cooldownAfterCaptureMs: Long = 2200L
 ) {
     private var smoothedQuad: QuadPoints? = null
@@ -444,7 +635,7 @@ class QuadStabilityTracker(
         )
         smoothedQuad = blended
 
-        if (maxDrift > 0.024f || confidence < 0.58f) {
+        if (maxDrift > 0.024f || confidence < 0.56f) {
             steadySinceMs = nowMs
             return DetectedQuadResult(blended, confidence, 0f, false)
         }

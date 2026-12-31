@@ -24,6 +24,10 @@ class DocumentAnalyzer(
     @Volatile
     var isPaused: Boolean = false
 
+    @Volatile
+    var captureMode: com.foldscan.app.core.model.ScanCaptureMode =
+        com.foldscan.app.core.model.ScanCaptureMode.DOCUMENT
+
     fun resetTracker() {
         tracker.reset()
     }
@@ -51,7 +55,8 @@ class DocumentAnalyzer(
                 luma = luma,
                 srcWidth = uprightW,
                 srcHeight = uprightH,
-                srcRowStride = uprightW
+                srcRowStride = uprightW,
+                captureMode = captureMode
             )
             val result = tracker.update(
                 detected = detected,
@@ -83,7 +88,7 @@ class DocumentAnalyzer(
         val uprightWFull = if (rotatedDims) srcHeight else srcWidth
         val uprightHFull = if (rotatedDims) srcWidth else srcHeight
 
-        val maxSide = 192f
+        val maxSide = 256f
         val scale = min(1f, maxSide / max(uprightWFull, uprightHFull).toFloat())
         val outW = max(48, (uprightWFull * scale).toInt())
         val outH = max(48, (uprightHFull * scale).toInt())
